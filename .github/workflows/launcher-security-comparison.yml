@@ -1,0 +1,49 @@
+name: Launcher security comparison
+on:
+  push:
+    branches: [launcher/intro-and-clipboard]
+    paths: ['.github/workflows/launcher-security-comparison.yml']
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        ref:
+          - cdc48c3fd70ead7ea752207484c9e11633870500
+          - a47841328e0962b987047519c3bfed7d63678314
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Record locked dependency tree and build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git rev-parse HEAD
+          rustc --version
+          cargo tree --locked -p larp-launcher --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Dependency tree failed' }
+          cargo build --locked --release -p larp-launcher --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+          Get-FileHash target/x86_64-pc-windows-msvc/release/larp-launcher.exe -Algorithm SHA256
+      - name: Defender scan (fail closed, never run the launcher)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Resolve-Path target/x86_64-pc-windows-msvc/release/larp-launcher.exe).Path
+          $status = Get-MpComputerStatus
+          $status | Format-List AMServiceEnabled,AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated
+          if (-not $status.AMServiceEnabled -or -not $status.AntivirusEnabled) { throw 'Defender scanner unavailable; no security verdict' }
+          Update-MpSignature -ErrorAction Stop
+          $started = Get-Date
+          Start-MpScan -ScanType CustomScan -ScanPath $exe -ErrorAction Stop
+          $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $started.AddMinutes(-1) -or ($_.Resources -join ' ') -like "*$exe*" })
+          if ($detections.Count) { $detections | Format-List ThreatID,Resources,InitialDetectionTime,ThreatStatusID; throw 'Defender detection recorded; security hold remains' }
+          if (-not (Test-Path -LiteralPath $exe)) { throw 'Executable missing after scan' }
+          Write-Output 'No detection recorded in this runner scan. This does not clear the reported local executable or authorize distribution.'
