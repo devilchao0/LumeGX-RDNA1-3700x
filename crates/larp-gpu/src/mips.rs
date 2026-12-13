@@ -1699,7 +1699,12 @@ impl Store {
         // `LARP_KEPT_MIPS_MB`: no more than that kept, whatever the heaps'
         // free space says (it counts every pool's holes, which a texture of
         // another size does not fit: #889).
-        if let Some(cap) = kept_cap() {
+        // Optionally bound the unused cache more tightly only under card
+        // pressure. Free bytes in fragmented heaps are not necessarily
+        // suitable for the next allocation. The existing fixed cap still
+        // wins when it is lower. Only zero-user textures enter this LRU.
+        let pressure = if f.used >= f.target() { kept_pressure_cap() } else { None };
+        if let Some(cap) = tighter_cap(kept_cap(), pressure) {
             while self.kept_bytes > cap {
                 if self.drop_oldest(frame).is_none() {
                     break;
@@ -1747,6 +1752,27 @@ fn kept_cap() -> Option<u64> {
     })
 }
 
+/// Experimental cap on unused, kept textures while the card is at or above
+/// its existing memory target. Unset keeps the original eviction policy.
+fn kept_pressure_cap() -> Option<u64> {
+    static CAP: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| {
+        let cap = parse_kept_cap(std::env::var("LARP_KEPT_MIPS_PRESSURE_MB").ok().as_deref());
+        if let Some(bytes) = cap {
+            tracing::info!(mb = bytes >> 20, "kept mip levels: pressure cap (LARP_KEPT_MIPS_PRESSURE_MB)");
+        }
+        cap
+    })
+}
+
+fn tighter_cap(fixed: Option<u64>, pressure: Option<u64>) -> Option<u64> {
+    match (fixed, pressure) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) | (None, Some(a)) => Some(a),
+        (None, None) => None,
+    }
+}
+
 fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
     let mb: u64 = value?.trim().parse().ok()?;
     Some(mb.min(1 << 20) << 20)
@@ -1754,7 +1780,18 @@ fn parse_kept_cap(value: Option<&str>) -> Option<u64> {
 
 #[cfg(test)]
 mod kept_cap_tests {
-    use super::parse_kept_cap;
+    use super::{parse_kept_cap, tighter_cap};
+
+    #[test]
+    fn pressure_cap_never_relaxes_fixed_cap() {
+        let mib = 1 << 20;
+        assert_eq!(tighter_cap(None, None), None);
+        assert_eq!(tighter_cap(Some(512 * mib), None), Some(512 * mib));
+        assert_eq!(tighter_cap(None, Some(256 * mib)), Some(256 * mib));
+        assert_eq!(tighter_cap(Some(512 * mib), Some(256 * mib)), Some(256 * mib));
+        assert_eq!(tighter_cap(Some(128 * mib), Some(256 * mib)), Some(128 * mib));
+        assert_eq!(tighter_cap(Some(0), Some(256 * mib)), Some(0));
+    }
 
     #[test]
     fn the_cap_is_megabytes_and_unset_or_unreadable_is_no_cap() {
