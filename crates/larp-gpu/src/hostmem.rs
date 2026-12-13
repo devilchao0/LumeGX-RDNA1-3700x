@@ -440,6 +440,14 @@ fn card_line(groups: Option<[[u64; 4]; 2]>, passed: bool) {
         mb(a.total(Place::Card)),
         crate::poolheap::earlier_alive().map_or(String::new(), |s| format!("; {s}")),
     );
+    // Sample the evictable mip cache, not all streamed textures, at the
+    // existing card-memory reporting cadence. Off in ordinary runs.
+    static BENCHMARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *BENCHMARK.get_or_init(|| {
+        std::env::var("LARP_BENCHMARK_INTERVALS").is_ok_and(|v| v.trim() == "1")
+    }) {
+        tracing::info!("benchmark kept mip cache (bytes): {}", crate::mips::kept_bytes());
+    }
 }
 
 /// The account's line. The kept mip textures' bytes in it are read under

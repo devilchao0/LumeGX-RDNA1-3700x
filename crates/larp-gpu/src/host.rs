@@ -13197,6 +13197,16 @@ impl Meter {
     /// one time to the next.
     fn intervals_line(&mut self) {
         let mut times = std::mem::take(&mut self.intervals);
+        // Keep the original order for whole-run percentiles and frame pacing.
+        // Opt-in only: no extra per-frame timing, file I/O or buffer on the normal path.
+        static BENCHMARK_INTERVALS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !times.is_empty()
+            && *BENCHMARK_INTERVALS.get_or_init(|| {
+                std::env::var("LARP_BENCHMARK_INTERVALS").is_ok_and(|v| v.trim() == "1")
+            })
+        {
+            tracing::info!("benchmark title present intervals (us): {times:?}");
+        }
         if times.len() >= 2 {
             let mut steps: Vec<u32> = times.windows(2).map(|w| w[0].abs_diff(w[1])).collect();
             times.sort_unstable();
